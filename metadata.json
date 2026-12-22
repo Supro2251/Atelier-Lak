@@ -1,0 +1,6 @@
+{
+  "name": "Atelier Lak",
+  "description": "Štúdio vnútorného autodetailingu s online rezervačným systémom, kalendárom voľných termínov a automatickým odosielaním potvrdení e-mailom.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
