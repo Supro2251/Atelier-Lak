@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ALLOWED_SERVICE_IDS,
   buildCalendarMonth,
+  canonicalPromoKey,
   escapeHtml,
   formatEur,
   formatSlovakDate,
@@ -146,6 +147,10 @@ test('all service prices are within 50 to 100 EUR and format cleanly', () => {
 
 test('normalizePromoCode and validateBookingInput handle promo codes cleanly', () => {
   assert.equal(normalizePromoCode('  al-3tah-bga8  '), 'AL-3TAH-BGA8');
+  assert.equal(normalizePromoCode('1. `al–3tah bga8`\u200B'), 'AL-3TAH-BGA8');
+  assert.equal(canonicalPromoKey('AL 3TAH BGA8'), 'AL3TAHBGA8');
+  assert.equal(canonicalPromoKey('al3tahbga8'), 'AL3TAHBGA8');
+  assert.equal(canonicalPromoKey('AL–3TAH—BGA8'), 'AL3TAHBGA8');
 
   const valid = validateBookingInput(
     {

@@ -313,7 +313,20 @@ export function formatEur(amount: number): string {
 }
 
 export function normalizePromoCode(raw: string): string {
-  return raw.trim().toUpperCase();
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[`'"„“”]/g, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .trim()
+    .replace(/^\d{1,2}[.)]\s+/, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .toUpperCase();
+}
+
+export function canonicalPromoKey(raw: string): string {
+  return normalizePromoCode(raw).replace(/[^A-Z0-9]/g, '');
 }
 
 export function generateReservationCode(now: Date = new Date(), suffix?: string): string {

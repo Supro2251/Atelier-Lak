@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import nodemailer from 'nodemailer';
 import {
+  canonicalPromoKey,
   escapeHtml,
   formatEur,
   formatSlovakDate,
@@ -51,7 +52,7 @@ const STUDIO_NAME = 'Atelier Lak';
 
 // 10 unique server-side discount codes (100% discount -> 0 € free service).
 // Kept strictly on the server so they are never exposed in client-side JS bundles.
-const PROMO_CODES = new Set<string>([
+const PROMO_CODES = [
   'AL-3TAH-BGA8',
   'AL-9BYD-J469',
   'AL-YB73-M6H4',
@@ -62,33 +63,38 @@ const PROMO_CODES = new Set<string>([
   'AL-XMB3-NYHZ',
   'AL-4XLQ-RANX',
   'AL-9EJ2-BXA6',
-]);
+] as const;
+const PROMO_CODE_BY_KEY = new Map<string, string>(
+  PROMO_CODES.map((code) => [canonicalPromoKey(code), code])
+);
 const usedPromoCodes = new Set<string>();
 
 function evaluatePromoCode(
   rawCode: string,
   serviceId: string
 ): { valid: boolean; status: number; code?: string; pricing?: PricingBreakdown; message: string } {
-  const code = normalizePromoCode(rawCode);
-  if (!code) {
+  const normalized = normalizePromoCode(rawCode);
+  const key = canonicalPromoKey(rawCode);
+  if (!normalized || !key) {
     return { valid: false, status: 400, message: 'Zadajte zľavový kód.' };
   }
-  if (!PROMO_CODES.has(code)) {
+  const canonicalCode = PROMO_CODE_BY_KEY.get(key);
+  if (!canonicalCode) {
     return { valid: false, status: 404, message: 'Zadaný zľavový kód nie je platný.' };
   }
-  if (usedPromoCodes.has(code)) {
+  if (usedPromoCodes.has(canonicalCode)) {
     return { valid: false, status: 409, message: 'Tento zľavový kód už bol použitý.' };
   }
   const originalPriceEur = getServicePrice(serviceId);
   return {
     valid: true,
     status: 200,
-    code,
+    code: canonicalCode,
     pricing: {
       originalPriceEur,
       discountEur: originalPriceEur,
       finalPriceEur: 0,
-      appliedPromoCode: code,
+      appliedPromoCode: canonicalCode,
     },
     message: 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
   };

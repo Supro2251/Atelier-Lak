@@ -104,13 +104,26 @@ export function BookingSection({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: normalized, serviceId: form.serviceId }),
       });
-      const data = await response.json().catch(() => null);
+      const contentType = response.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await response.json().catch(() => null)
+        : null;
 
-      if (!response.ok || !data?.valid) {
+      if (!data) {
         setAppliedPromoCode(null);
         setPromoStatus({
           type: 'error',
-          message: data?.message || 'Zadaný zľavový kód nie je platný.',
+          message:
+            'Overenie zľavového kódu na serveri momentálne nie je dostupné. Obnovte prosím stránku alebo skontrolujte, či je nasadená najnovšia verzia servera.',
+        });
+        return;
+      }
+
+      if (!response.ok || !data.valid) {
+        setAppliedPromoCode(null);
+        setPromoStatus({
+          type: 'error',
+          message: data.message || 'Zadaný zľavový kód nie je platný.',
         });
         return;
       }
@@ -648,7 +661,7 @@ export function BookingSection({
                           value={promoInput}
                           disabled={Boolean(appliedPromoCode) || checkingPromo}
                           onChange={(e) => {
-                            setPromoInput(e.target.value.toUpperCase());
+                            setPromoInput(e.target.value);
                             if (promoStatus) setPromoStatus(null);
                             if (errors.promoCode) {
                               setErrors((prev) => {
