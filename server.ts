@@ -96,7 +96,7 @@ function evaluatePromoCode(
       finalPriceEur: 0,
       appliedPromoCode: canonicalCode,
     },
-    message: 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
+    message: 'Zľavový kód bol uplatnený.',
   };
 }
 

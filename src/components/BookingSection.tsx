@@ -124,7 +124,7 @@ export function BookingSection({
         setPromoInput(data.code);
         setPromoStatus({
           type: 'success',
-          message: data.message || 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
+          message: data.message || 'Zľavový kód bol uplatnený.',
         });
         return;
       }
@@ -136,7 +136,7 @@ export function BookingSection({
         setPromoInput(localCheck.code);
         setPromoStatus({
           type: 'success',
-          message: 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
+          message: 'Zľavový kód bol uplatnený.',
         });
         return;
       }
@@ -155,7 +155,7 @@ export function BookingSection({
         setPromoInput(localCheck.code);
         setPromoStatus({
           type: 'success',
-          message: 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
+          message: 'Zľavový kód bol uplatnený.',
         });
         return;
       }
