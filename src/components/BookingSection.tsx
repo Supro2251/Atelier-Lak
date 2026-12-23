@@ -10,6 +10,7 @@ import {
   type BookingFieldErrors,
   type BookingInput,
 } from '../utils/bookingValidation';
+import { verifyPromoCodeLocally } from '../utils/promoHash';
 import { BookingCalendar } from './BookingCalendar';
 
 interface BookingSectionProps {
@@ -109,35 +110,61 @@ export function BookingSection({
         ? await response.json().catch(() => null)
         : null;
 
-      if (!data) {
-        setAppliedPromoCode(null);
+      if (data) {
+        if (!response.ok || !data.valid) {
+          setAppliedPromoCode(null);
+          setPromoStatus({
+            type: 'error',
+            message: data.message || 'Zadaný zľavový kód nie je platný.',
+          });
+          return;
+        }
+
+        setAppliedPromoCode(data.code);
+        setPromoInput(data.code);
         setPromoStatus({
-          type: 'error',
-          message:
-            'Overenie zľavového kódu na serveri momentálne nie je dostupné. Obnovte prosím stránku alebo skontrolujte, či je nasadená najnovšia verzia servera.',
+          type: 'success',
+          message: data.message || 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
         });
         return;
       }
 
-      if (!response.ok || !data.valid) {
-        setAppliedPromoCode(null);
+      // Server endpoint returned non-JSON (e.g. static preview/host): fall back to SHA-256 check
+      const localCheck = await verifyPromoCodeLocally(normalized);
+      if (localCheck.valid && localCheck.code) {
+        setAppliedPromoCode(localCheck.code);
+        setPromoInput(localCheck.code);
         setPromoStatus({
-          type: 'error',
-          message: data.message || 'Zadaný zľavový kód nie je platný.',
+          type: 'success',
+          message: 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
         });
         return;
       }
 
-      setAppliedPromoCode(data.code);
-      setPromoInput(data.code);
-      setPromoStatus({
-        type: 'success',
-        message: data.message || 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
-      });
-    } catch {
+      setAppliedPromoCode(null);
       setPromoStatus({
         type: 'error',
-        message: 'Nepodarilo sa overiť zľavový kód. Skúste to prosím znova.',
+        message: localCheck.unavailable
+          ? 'Overenie zľavového kódu na serveri momentálne nie je dostupné.'
+          : 'Zadaný zľavový kód nie je platný.',
+      });
+    } catch {
+      const localCheck = await verifyPromoCodeLocally(normalized);
+      if (localCheck.valid && localCheck.code) {
+        setAppliedPromoCode(localCheck.code);
+        setPromoInput(localCheck.code);
+        setPromoStatus({
+          type: 'success',
+          message: 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
+        });
+        return;
+      }
+      setAppliedPromoCode(null);
+      setPromoStatus({
+        type: 'error',
+        message: localCheck.unavailable
+          ? 'Nepodarilo sa overiť zľavový kód. Skúste to prosím znova.'
+          : 'Zadaný zľavový kód nie je platný.',
       });
     } finally {
       setCheckingPromo(false);
