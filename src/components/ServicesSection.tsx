@@ -1,4 +1,5 @@
 import { DETAILING_SERVICES } from '../data/services';
+import { formatEur } from '../utils/bookingValidation';
 import { ResilientImage } from './ResilientImage';
 
 interface ServicesSectionProps {
@@ -48,8 +49,11 @@ export function ServicesSection({ onSelectService }: ServicesSectionProps) {
               </div>
 
               <div className="flex flex-1 flex-col p-5 sm:p-6">
-                <div className="text-xs font-medium text-[#D49A3A] tabular-nums">
-                  {service.number}
+                <div className="flex items-baseline justify-between gap-3 tabular-nums">
+                  <span className="text-xs font-medium text-[#D49A3A]">{service.number}</span>
+                  <span className="font-mono text-base font-semibold text-[#F4F3EF]">
+                    {formatEur(service.priceEur)}
+                  </span>
                 </div>
 
                 <h3 className="mt-3 font-display text-xl font-semibold tracking-tight text-[#F4F3EF]">

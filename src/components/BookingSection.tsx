@@ -1,7 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, Tag, X } from 'lucide-react';
 import { DETAILING_SERVICES, STUDIO_PHONE_DISPLAY, STUDIO_PHONE_HREF } from '../data/services';
 import {
+  formatEur,
+  getServicePrice,
+  getServiceTitle,
+  normalizePromoCode,
   validateBookingInput,
   type BookingFieldErrors,
   type BookingInput,
@@ -24,6 +28,10 @@ interface ReservationConfirmation {
     formattedDate: string;
     serviceTitle: string;
     vehicle: string | null;
+    originalPriceEur: number;
+    discountEur: number;
+    finalPriceEur: number;
+    appliedPromoCode: string | null;
   };
 }
 
@@ -50,6 +58,10 @@ export function BookingSection({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmation, setConfirmation] = useState<ReservationConfirmation | null>(null);
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState<string | null>(null);
+  const [promoStatus, setPromoStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [checkingPromo, setCheckingPromo] = useState(false);
 
   useEffect(() => {
     if (selectedServiceId) {
@@ -70,11 +82,75 @@ export function BookingSection({
     if (submitError) setSubmitError(null);
   }
 
+  async function handleApplyPromo() {
+    const normalized = normalizePromoCode(promoInput);
+    if (!normalized) {
+      setPromoStatus({ type: 'error', message: 'Zadajte zľavový kód.' });
+      return;
+    }
+
+    setCheckingPromo(true);
+    setPromoStatus(null);
+    setErrors((prev) => {
+      if (!prev.promoCode) return prev;
+      const next = { ...prev };
+      delete next.promoCode;
+      return next;
+    });
+
+    try {
+      const response = await fetch('/api/promo/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: normalized, serviceId: form.serviceId }),
+      });
+      const data = await response.json().catch(() => null);
+
+      if (!response.ok || !data?.valid) {
+        setAppliedPromoCode(null);
+        setPromoStatus({
+          type: 'error',
+          message: data?.message || 'Zadaný zľavový kód nie je platný.',
+        });
+        return;
+      }
+
+      setAppliedPromoCode(data.code);
+      setPromoInput(data.code);
+      setPromoStatus({
+        type: 'success',
+        message: data.message || 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
+      });
+    } catch {
+      setPromoStatus({
+        type: 'error',
+        message: 'Nepodarilo sa overiť zľavový kód. Skúste to prosím znova.',
+      });
+    } finally {
+      setCheckingPromo(false);
+    }
+  }
+
+  function handleRemovePromo() {
+    setAppliedPromoCode(null);
+    setPromoInput('');
+    setPromoStatus(null);
+    setErrors((prev) => {
+      if (!prev.promoCode) return prev;
+      const next = { ...prev };
+      delete next.promoCode;
+      return next;
+    });
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitError(null);
 
-    const validation = validateBookingInput(form);
+    const effectivePromo = appliedPromoCode || (promoInput.trim() ? normalizePromoCode(promoInput) : undefined);
+    const payload: BookingInput = { ...form, promoCode: effectivePromo };
+
+    const validation = validateBookingInput(payload);
     if (!validation.valid) {
       setErrors(validation.errors);
       setSubmitError(
@@ -98,6 +174,13 @@ export function BookingSection({
       if (!response.ok || !data?.success) {
         if (data?.errors && typeof data.errors === 'object') {
           setErrors(data.errors as BookingFieldErrors);
+          if ((data.errors as BookingFieldErrors).promoCode) {
+            setAppliedPromoCode(null);
+            setPromoStatus({
+              type: 'error',
+              message: (data.errors as BookingFieldErrors).promoCode as string,
+            });
+          }
         }
         setSubmitError(
           data?.message ||
@@ -128,7 +211,15 @@ export function BookingSection({
     });
     setErrors({});
     setSubmitError(null);
+    setPromoInput('');
+    setAppliedPromoCode(null);
+    setPromoStatus(null);
   }
+
+  const basePriceEur = getServicePrice(form.serviceId);
+  const discountEur = appliedPromoCode ? basePriceEur : 0;
+  const finalPriceEur = basePriceEur - discountEur;
+  const selectedServiceTitle = getServiceTitle(form.serviceId);
 
   const errorMessages = Object.values(errors).filter(Boolean) as string[];
 
@@ -218,6 +309,28 @@ export function BookingSection({
                     <div className="flex flex-col justify-between gap-1 py-3.5 sm:flex-row">
                       <dt className="text-[#A7A7B0]">Služba</dt>
                       <dd className="text-[#F4F3EF]">{confirmation.summary.serviceTitle}</dd>
+                    </div>
+                    <div className="flex flex-col justify-between gap-1 py-3.5 sm:flex-row">
+                      <dt className="text-[#A7A7B0]">Pôvodná cena</dt>
+                      <dd className={`font-mono tabular-nums ${confirmation.summary.appliedPromoCode ? 'text-[#7D7D87] line-through' : 'text-[#F4F3EF]'}`}>
+                        {formatEur(confirmation.summary.originalPriceEur)}
+                      </dd>
+                    </div>
+                    {confirmation.summary.appliedPromoCode && (
+                      <div className="flex flex-col justify-between gap-1 py-3.5 sm:flex-row">
+                        <dt className="text-[#A7A7B0]">Zľavový kód</dt>
+                        <dd className="font-mono text-[#D49A3A] tabular-nums">
+                          {confirmation.summary.appliedPromoCode} (-{formatEur(confirmation.summary.discountEur)})
+                        </dd>
+                      </div>
+                    )}
+                    <div className="flex flex-col justify-between gap-1 py-3.5 sm:flex-row">
+                      <dt className="font-medium text-[#F4F3EF]">K úhrade</dt>
+                      <dd className="font-mono font-semibold text-[#D49A3A] tabular-nums">
+                        {confirmation.summary.finalPriceEur === 0
+                          ? `${formatEur(0)} (zadarmo)`
+                          : formatEur(confirmation.summary.finalPriceEur)}
+                      </dd>
                     </div>
                     <div className="flex flex-col justify-between gap-1 py-3.5 sm:flex-row">
                       <dt className="text-[#A7A7B0]">Meno a priezvisko</dt>
@@ -414,10 +527,12 @@ export function BookingSection({
                       >
                         {DETAILING_SERVICES.map((service) => (
                           <option key={service.id} value={service.id}>
-                            {service.title}
+                            {service.title} — {formatEur(service.priceEur)}
                           </option>
                         ))}
-                        <option value="complete-interior">Kompletný vnútorný detailing</option>
+                        <option value="complete-interior">
+                          Kompletný vnútorný detailing — {formatEur(getServicePrice('complete-interior'))}
+                        </option>
                       </select>
                       {errors.serviceId && (
                         <p id="error-serviceId" className="mt-1.5 text-xs font-medium text-red-400">
@@ -469,6 +584,128 @@ export function BookingSection({
                       onChange={(e) => updateField('note', e.target.value)}
                       className="w-full rounded-md border border-[#26262C] bg-[#0E0E11] px-3.5 py-3 text-base sm:text-sm text-[#F4F3EF] placeholder:text-[#6B6B74] transition-colors focus:border-[#D49A3A] focus:outline-none resize-y"
                     />
+                  </div>
+
+                  {/* Košík / súhrn objednávky a zľavový kód */}
+                  <div className="rounded-lg border border-[#26262C] bg-[#0E0E11] p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="font-display text-base font-semibold text-[#F4F3EF]">
+                        Košík a zľavový kód
+                      </h3>
+                      <Tag className="h-4 w-4 shrink-0 text-[#D49A3A]" aria-hidden="true" />
+                    </div>
+
+                    <div className="space-y-2 border-t border-[#1F1F25] pt-3 text-sm">
+                      <div className="flex items-baseline justify-between gap-4">
+                        <span className="text-[#C4C4CC]">{selectedServiceTitle}</span>
+                        <span
+                          className={`font-mono tabular-nums whitespace-nowrap ${
+                            appliedPromoCode ? 'text-[#6D6D76] line-through' : 'text-[#F4F3EF]'
+                          }`}
+                        >
+                          {formatEur(basePriceEur)}
+                        </span>
+                      </div>
+
+                      {appliedPromoCode && (
+                        <div className="flex items-baseline justify-between gap-4 text-[#D49A3A]">
+                          <span className="font-mono text-xs sm:text-sm">
+                            Zľava ({appliedPromoCode})
+                          </span>
+                          <span className="font-mono tabular-nums whitespace-nowrap">
+                            -{formatEur(discountEur)}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex items-baseline justify-between gap-4 border-t border-[#1F1F25] pt-2.5">
+                        <span className="font-medium text-[#F4F3EF]">Spolu k úhrade</span>
+                        <span
+                          data-testid="cart-total-price"
+                          className="font-mono text-lg font-semibold text-[#D49A3A] tabular-nums whitespace-nowrap"
+                        >
+                          {finalPriceEur === 0 ? `${formatEur(0)} (zadarmo)` : formatEur(finalPriceEur)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-[#1F1F25] pt-3.5">
+                      <label
+                        htmlFor="booking-promoCode"
+                        className="block text-xs font-medium text-[#A7A7B0] mb-2"
+                      >
+                        Máte zľavový kód?
+                      </label>
+                      <div className="flex flex-col gap-2.5 sm:flex-row">
+                        <input
+                          id="booking-promoCode"
+                          name="promoCode"
+                          type="text"
+                          autoCapitalize="characters"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          placeholder="Napr. AL-XXXX-XXXX"
+                          value={promoInput}
+                          disabled={Boolean(appliedPromoCode) || checkingPromo}
+                          onChange={(e) => {
+                            setPromoInput(e.target.value.toUpperCase());
+                            if (promoStatus) setPromoStatus(null);
+                            if (errors.promoCode) {
+                              setErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.promoCode;
+                                return next;
+                              });
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (!appliedPromoCode) void handleApplyPromo();
+                            }
+                          }}
+                          className={`h-11 flex-1 rounded-md border bg-[#121215] px-3.5 font-mono text-base sm:text-sm uppercase text-[#F4F3EF] placeholder:normal-case placeholder:font-sans placeholder:text-[#6B6B74] transition-colors focus:border-[#D49A3A] focus:outline-none disabled:opacity-70 ${
+                            promoStatus?.type === 'error' || errors.promoCode
+                              ? 'border-red-500/80'
+                              : appliedPromoCode
+                              ? 'border-[#D49A3A]/70'
+                              : 'border-[#26262C]'
+                          }`}
+                        />
+
+                        {appliedPromoCode ? (
+                          <button
+                            type="button"
+                            onClick={handleRemovePromo}
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-[#3A3A44] bg-transparent px-4 text-sm font-medium text-[#E4E4E7] whitespace-nowrap transition-colors hover:border-[#D49A3A] hover:text-[#D49A3A] active:bg-[#1C1C22] cursor-pointer touch-manipulation"
+                          >
+                            <X className="h-4 w-4" />
+                            <span>Odstrániť</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={checkingPromo}
+                            onClick={() => void handleApplyPromo()}
+                            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md border border-[#D49A3A]/70 bg-transparent px-5 text-sm font-medium text-[#D49A3A] whitespace-nowrap transition-colors hover:bg-[#D49A3A] hover:text-[#0A0A0B] active:scale-[0.98] disabled:opacity-60 cursor-pointer disabled:cursor-wait touch-manipulation"
+                          >
+                            {checkingPromo && <Loader2 className="h-4 w-4 animate-spin" />}
+                            <span>{checkingPromo ? 'Overujem…' : 'Uplatniť'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {promoStatus && (
+                        <p
+                          role={promoStatus.type === 'error' ? 'alert' : 'status'}
+                          className={`mt-2 text-xs font-medium ${
+                            promoStatus.type === 'success' ? 'text-[#D49A3A]' : 'text-red-400'
+                          }`}
+                        >
+                          {promoStatus.message}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-col gap-3 border-t border-[#26262C] pt-6 sm:flex-row sm:items-center sm:justify-between">

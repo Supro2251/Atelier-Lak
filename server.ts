@@ -7,18 +7,29 @@ import express, { type Request, type Response } from 'express';
 import nodemailer from 'nodemailer';
 import {
   escapeHtml,
+  formatEur,
   formatSlovakDate,
   generateReservationCode,
+  getServicePrice,
   getServiceTitle,
+  normalizePromoCode,
   sanitizeHeader,
   validateBookingInput,
   type BookingInput,
 } from './src/utils/bookingValidation.ts';
 
+interface PricingBreakdown {
+  originalPriceEur: number;
+  discountEur: number;
+  finalPriceEur: number;
+  appliedPromoCode: string | null;
+}
+
 interface StoredReservation {
   id: string;
   createdAt: string;
   booking: BookingInput;
+  pricing: PricingBreakdown;
   ownerMailSent: boolean;
   customerMailSent: boolean;
 }
@@ -38,26 +49,79 @@ const OWNER_NOTIFY_EMAIL = sanitizeHeader(
 const STUDIO_PHONE = '0911 638 221';
 const STUDIO_NAME = 'Atelier Lak';
 
+// 10 unique server-side discount codes (100% discount -> 0 € free service).
+// Kept strictly on the server so they are never exposed in client-side JS bundles.
+const PROMO_CODES = new Set<string>([
+  'AL-3TAH-BGA8',
+  'AL-9BYD-J469',
+  'AL-YB73-M6H4',
+  'AL-BQ7Q-KHNG',
+  'AL-X4B2-VG2X',
+  'AL-QVHB-EYUF',
+  'AL-KEVP-LJKL',
+  'AL-XMB3-NYHZ',
+  'AL-4XLQ-RANX',
+  'AL-9EJ2-BXA6',
+]);
+const usedPromoCodes = new Set<string>();
+
+function evaluatePromoCode(
+  rawCode: string,
+  serviceId: string
+): { valid: boolean; status: number; code?: string; pricing?: PricingBreakdown; message: string } {
+  const code = normalizePromoCode(rawCode);
+  if (!code) {
+    return { valid: false, status: 400, message: 'Zadajte zľavový kód.' };
+  }
+  if (!PROMO_CODES.has(code)) {
+    return { valid: false, status: 404, message: 'Zadaný zľavový kód nie je platný.' };
+  }
+  if (usedPromoCodes.has(code)) {
+    return { valid: false, status: 409, message: 'Tento zľavový kód už bol použitý.' };
+  }
+  const originalPriceEur = getServicePrice(serviceId);
+  return {
+    valid: true,
+    status: 200,
+    code,
+    pricing: {
+      originalPriceEur,
+      discountEur: originalPriceEur,
+      finalPriceEur: 0,
+      appliedPromoCode: code,
+    },
+    message: 'Zľavový kód bol uplatnený. Služba bude zadarmo (0 €).',
+  };
+}
+
 // In-memory store keeping track of reservations for the running server
 const reservations: StoredReservation[] = [];
 
-// Lightweight in-memory per-IP rate limiter for reservation endpoint
+// Lightweight in-memory per-IP rate limiters
 const rateLimitWindowMs = 10 * 60 * 1000;
 const rateLimitMaxRequests = 12;
+const promoRateLimitMaxRequests = 25;
 const ipRequests = new Map<string, number[]>();
+const promoIpRequests = new Map<string, number[]>();
 
-function isRateLimited(ip: string): boolean {
+function checkRateLimit(store: Map<string, number[]>, ip: string, maxRequests: number): boolean {
   const now = Date.now();
-  const timestamps = (ipRequests.get(ip) || []).filter(
-    (ts) => now - ts < rateLimitWindowMs
-  );
-  if (timestamps.length >= rateLimitMaxRequests) {
-    ipRequests.set(ip, timestamps);
+  const timestamps = (store.get(ip) || []).filter((ts) => now - ts < rateLimitWindowMs);
+  if (timestamps.length >= maxRequests) {
+    store.set(ip, timestamps);
     return true;
   }
   timestamps.push(now);
-  ipRequests.set(ip, timestamps);
+  store.set(ip, timestamps);
   return false;
+}
+
+function isRateLimited(ip: string): boolean {
+  return checkRateLimit(ipRequests, ip, rateLimitMaxRequests);
+}
+
+function isPromoRateLimited(ip: string): boolean {
+  return checkRateLimit(promoIpRequests, ip, promoRateLimitMaxRequests);
 }
 
 function getSmtpConfig() {
@@ -137,10 +201,17 @@ async function dispatchEmailPair(
   };
 }
 
-function buildOwnerEmail(id: string, booking: BookingInput): OutgoingEmail {
+function formatFinalPriceLabel(pricing: PricingBreakdown): string {
+  return pricing.finalPriceEur === 0
+    ? `${formatEur(0)} (zadarmo)`
+    : formatEur(pricing.finalPriceEur);
+}
+
+function buildOwnerEmail(id: string, booking: BookingInput, pricing: PricingBreakdown): OutgoingEmail {
   const fullName = `${booking.firstName} ${booking.lastName}`;
   const formattedDate = formatSlovakDate(booking.date, true);
   const serviceTitle = getServiceTitle(booking.serviceId);
+  const finalPriceLabel = formatFinalPriceLabel(pricing);
 
   const subject = sanitizeHeader(
     `Nová rezervácia ${id} – ${fullName} (${booking.date})`
@@ -155,6 +226,14 @@ function buildOwnerEmail(id: string, booking: BookingInput): OutgoingEmail {
     `E-mail zákazníka: ${booking.email}`,
     `Termín: ${formattedDate}`,
     `Služba: ${serviceTitle}`,
+    `Pôvodná cena: ${formatEur(pricing.originalPriceEur)}`,
+    ...(pricing.appliedPromoCode
+      ? [
+          `Zľavový kód: ${pricing.appliedPromoCode}`,
+          `Zľava: -${formatEur(pricing.discountEur)}`,
+        ]
+      : []),
+    `K úhrade: ${finalPriceLabel}`,
     ...(booking.vehicle ? [`Vozidlo: ${booking.vehicle}`] : []),
     ...(booking.note ? [`Poznámka: ${booking.note}`] : []),
   ];
@@ -193,6 +272,22 @@ function buildOwnerEmail(id: string, booking: BookingInput): OutgoingEmail {
             <td style="color:#A1A1AA;border-bottom:1px solid #232329;">Služba</td>
             <td style="color:#F4F3EF;border-bottom:1px solid #232329;">${escapeHtml(serviceTitle)}</td>
           </tr>
+          <tr>
+            <td style="color:#A1A1AA;border-bottom:1px solid #232329;">Pôvodná cena</td>
+            <td style="color:#F4F3EF;border-bottom:1px solid #232329;">${escapeHtml(formatEur(pricing.originalPriceEur))}</td>
+          </tr>
+          ${
+            pricing.appliedPromoCode
+              ? `<tr>
+            <td style="color:#A1A1AA;border-bottom:1px solid #232329;">Zľavový kód</td>
+            <td style="color:#D49A3A;font-family:monospace;border-bottom:1px solid #232329;">${escapeHtml(pricing.appliedPromoCode)} (-${escapeHtml(formatEur(pricing.discountEur))})</td>
+          </tr>`
+              : ''
+          }
+          <tr>
+            <td style="color:#A1A1AA;border-bottom:1px solid #232329;">K úhrade</td>
+            <td style="color:#D49A3A;font-weight:600;border-bottom:1px solid #232329;">${escapeHtml(finalPriceLabel)}</td>
+          </tr>
           ${
             booking.vehicle
               ? `<tr>
@@ -225,10 +320,15 @@ function buildOwnerEmail(id: string, booking: BookingInput): OutgoingEmail {
   };
 }
 
-function buildCustomerConfirmationEmail(id: string, booking: BookingInput): OutgoingEmail {
+function buildCustomerConfirmationEmail(
+  id: string,
+  booking: BookingInput,
+  pricing: PricingBreakdown
+): OutgoingEmail {
   const fullName = `${booking.firstName} ${booking.lastName}`;
   const formattedDate = formatSlovakDate(booking.date, true);
   const serviceTitle = getServiceTitle(booking.serviceId);
+  const finalPriceLabel = formatFinalPriceLabel(pricing);
 
   const subject = sanitizeHeader(
     `Potvrdenie rezervácie ${id} – ${STUDIO_NAME}`
@@ -242,6 +342,14 @@ function buildCustomerConfirmationEmail(id: string, booking: BookingInput): Outg
     `Číslo rezervácie: ${id}`,
     `Termín: ${formattedDate}`,
     `Služba: ${serviceTitle}`,
+    `Pôvodná cena: ${formatEur(pricing.originalPriceEur)}`,
+    ...(pricing.appliedPromoCode
+      ? [
+          `Zľavový kód: ${pricing.appliedPromoCode}`,
+          `Zľava: -${formatEur(pricing.discountEur)}`,
+        ]
+      : []),
+    `K úhrade: ${finalPriceLabel}`,
     `Meno a priezvisko: ${fullName}`,
     `Telefón: ${booking.phone}`,
     ...(booking.vehicle ? [`Vozidlo: ${booking.vehicle}`] : []),
@@ -275,6 +383,22 @@ function buildCustomerConfirmationEmail(id: string, booking: BookingInput): Outg
           <tr>
             <td style="color:#A1A1AA;border-bottom:1px solid #232329;">Služba</td>
             <td style="color:#F4F3EF;border-bottom:1px solid #232329;">${escapeHtml(serviceTitle)}</td>
+          </tr>
+          <tr>
+            <td style="color:#A1A1AA;border-bottom:1px solid #232329;">Pôvodná cena</td>
+            <td style="color:#F4F3EF;border-bottom:1px solid #232329;">${escapeHtml(formatEur(pricing.originalPriceEur))}</td>
+          </tr>
+          ${
+            pricing.appliedPromoCode
+              ? `<tr>
+            <td style="color:#A1A1AA;border-bottom:1px solid #232329;">Zľavový kód</td>
+            <td style="color:#D49A3A;font-family:monospace;border-bottom:1px solid #232329;">${escapeHtml(pricing.appliedPromoCode)} (-${escapeHtml(formatEur(pricing.discountEur))})</td>
+          </tr>`
+              : ''
+          }
+          <tr>
+            <td style="color:#A1A1AA;border-bottom:1px solid #232329;">K úhrade</td>
+            <td style="color:#D49A3A;font-weight:600;border-bottom:1px solid #232329;">${escapeHtml(finalPriceLabel)}</td>
           </tr>
           <tr>
             <td style="color:#A1A1AA;border-bottom:1px solid #232329;">Zákazník</td>
@@ -318,6 +442,31 @@ async function startServer() {
     res.status(200).json({ ok: true });
   });
 
+  app.post('/api/promo/validate', (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isPromoRateLimited(clientIp)) {
+      res.status(429).json({
+        valid: false,
+        message: 'Skúšali ste príliš veľa kódov za krátky čas. Skúste to prosím neskôr.',
+      });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawCode = typeof body.code === 'string' ? body.code : '';
+    const rawServiceId = typeof body.serviceId === 'string' ? body.serviceId : 'complete-interior';
+    const check = evaluatePromoCode(rawCode, rawServiceId);
+
+    res.status(check.status).json({
+      valid: check.valid,
+      code: check.code ?? null,
+      originalPriceEur: check.pricing?.originalPriceEur ?? null,
+      discountEur: check.pricing?.discountEur ?? null,
+      finalPriceEur: check.pricing?.finalPriceEur ?? null,
+      message: check.message,
+    });
+  });
+
   app.post('/api/reservations', async (req: Request, res: Response) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     if (isRateLimited(clientIp)) {
@@ -341,10 +490,31 @@ async function startServer() {
     }
 
     const booking = validation.sanitized;
+    const basePrice = getServicePrice(booking.serviceId);
+    let pricing: PricingBreakdown = {
+      originalPriceEur: basePrice,
+      discountEur: 0,
+      finalPriceEur: basePrice,
+      appliedPromoCode: null,
+    };
+
+    if (booking.promoCode) {
+      const check = evaluatePromoCode(booking.promoCode, booking.serviceId);
+      if (!check.valid || !check.pricing) {
+        res.status(check.status === 409 ? 409 : 400).json({
+          success: false,
+          message: check.message,
+          errors: { promoCode: check.message },
+        });
+        return;
+      }
+      pricing = check.pricing;
+    }
+
     const suffix = String(crypto.randomInt(1000, 9999));
     const reservationId = generateReservationCode(new Date(), suffix);
-    const ownerMail = buildOwnerEmail(reservationId, booking);
-    const customerMail = buildCustomerConfirmationEmail(reservationId, booking);
+    const ownerMail = buildOwnerEmail(reservationId, booking, pricing);
+    const customerMail = buildCustomerConfirmationEmail(reservationId, booking, pricing);
 
     const dispatch = await dispatchEmailPair(ownerMail, customerMail);
 
@@ -360,10 +530,15 @@ async function startServer() {
       return;
     }
 
+    if (pricing.appliedPromoCode) {
+      usedPromoCodes.add(pricing.appliedPromoCode);
+    }
+
     reservations.push({
       id: reservationId,
       createdAt: new Date().toISOString(),
       booking,
+      pricing,
       ownerMailSent: dispatch.ownerMailSent,
       customerMailSent: dispatch.customerMailSent,
     });
@@ -387,6 +562,10 @@ async function startServer() {
         formattedDate: formatSlovakDate(booking.date, true),
         serviceTitle: getServiceTitle(booking.serviceId),
         vehicle: booking.vehicle ?? null,
+        originalPriceEur: pricing.originalPriceEur,
+        discountEur: pricing.discountEur,
+        finalPriceEur: pricing.finalPriceEur,
+        appliedPromoCode: pricing.appliedPromoCode,
       },
     });
   });

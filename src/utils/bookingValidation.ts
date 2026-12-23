@@ -12,6 +12,13 @@ export const SERVICE_TITLES: Record<string, string> = {
   'complete-interior': 'Kompletný vnútorný detailing',
 };
 
+export const SERVICE_PRICES: Record<string, number> = {
+  'cabin-detailing': 55,
+  'textile-deep-clean': 70,
+  'leather-care': 85,
+  'complete-interior': 100,
+};
+
 export interface BookingInput {
   firstName: string;
   lastName: string;
@@ -21,6 +28,7 @@ export interface BookingInput {
   serviceId: string;
   vehicle?: string;
   note?: string;
+  promoCode?: string;
 }
 
 export interface BookingFieldErrors {
@@ -32,6 +40,7 @@ export interface BookingFieldErrors {
   serviceId?: string;
   vehicle?: string;
   note?: string;
+  promoCode?: string;
 }
 
 export interface ValidationResult {
@@ -190,6 +199,7 @@ export function validateBookingInput(
   const serviceId = str(raw.serviceId);
   const vehicle = str(raw.vehicle);
   const note = str(raw.note);
+  const promoCode = normalizePromoCode(str(raw.promoCode));
 
   const errors: BookingFieldErrors = {};
 
@@ -252,6 +262,10 @@ export function validateBookingInput(
     errors.note = 'Poznámka nesmie byť dlhšia ako 500 znakov.';
   }
 
+  if (promoCode && (promoCode.length > 32 || !/^[A-Z0-9-]+$/.test(promoCode))) {
+    errors.promoCode = 'Zľavový kód má neplatný formát.';
+  }
+
   const valid = Object.keys(errors).length === 0;
   return valid
     ? {
@@ -266,6 +280,7 @@ export function validateBookingInput(
           serviceId,
           vehicle: vehicle || undefined,
           note: note || undefined,
+          promoCode: promoCode || undefined,
         },
       }
     : { valid: false, errors };
@@ -286,6 +301,19 @@ export function sanitizeHeader(value: string): string {
 
 export function getServiceTitle(serviceId: string): string {
   return SERVICE_TITLES[serviceId] ?? 'Vnútorný detailing';
+}
+
+export function getServicePrice(serviceId: string): number {
+  return SERVICE_PRICES[serviceId] ?? SERVICE_PRICES['complete-interior'];
+}
+
+export function formatEur(amount: number): string {
+  const safe = Math.max(0, Math.round(amount));
+  return `${safe} €`;
+}
+
+export function normalizePromoCode(raw: string): string {
+  return raw.trim().toUpperCase();
 }
 
 export function generateReservationCode(now: Date = new Date(), suffix?: string): string {

@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALLOWED_SERVICE_IDS,
   buildCalendarMonth,
   escapeHtml,
+  formatEur,
   formatSlovakDate,
+  getServicePrice,
   isSunday,
+  normalizePromoCode,
   sanitizeHeader,
   validateBookingInput,
 } from './bookingValidation';
@@ -128,4 +132,48 @@ test('escapeHtml and sanitizeHeader block markup and CRLF injection', () => {
     '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&amp;&#39;'
   );
   assert.equal(sanitizeHeader('Test\r\nBcc: evil@example.com'), 'Test Bcc: evil@example.com');
+});
+
+test('all service prices are within 50 to 100 EUR and format cleanly', () => {
+  for (const id of ALLOWED_SERVICE_IDS) {
+    const price = getServicePrice(id);
+    assert.ok(price >= 50 && price <= 100, `Price for ${id} (${price}) must be between 50 and 100`);
+  }
+  assert.equal(formatEur(55), '55 €');
+  assert.equal(formatEur(0), '0 €');
+  assert.equal(formatEur(-10), '0 €');
+});
+
+test('normalizePromoCode and validateBookingInput handle promo codes cleanly', () => {
+  assert.equal(normalizePromoCode('  al-3tah-bga8  '), 'AL-3TAH-BGA8');
+
+  const valid = validateBookingInput(
+    {
+      firstName: 'Peter',
+      lastName: 'Kováč',
+      phone: '0905 123 456',
+      email: 'peter.kovac@example.sk',
+      date: '2026-12-28',
+      serviceId: 'leather-care',
+      promoCode: '  al-3tah-bga8 ',
+    },
+    TODAY
+  );
+  assert.equal(valid.valid, true);
+  assert.equal(valid.sanitized?.promoCode, 'AL-3TAH-BGA8');
+
+  const invalid = validateBookingInput(
+    {
+      firstName: 'Peter',
+      lastName: 'Kováč',
+      phone: '0905 123 456',
+      email: 'peter.kovac@example.sk',
+      date: '2026-12-28',
+      serviceId: 'leather-care',
+      promoCode: 'BAD CODE!@#',
+    },
+    TODAY
+  );
+  assert.equal(invalid.valid, false);
+  assert.ok(invalid.errors.promoCode);
 });
