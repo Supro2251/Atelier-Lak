@@ -12,6 +12,10 @@ services:
         value: production
       - key: BOOKING_NOTIFY_EMAIL
         value: atelier.lak.detailing@gmail.com
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        value: atelier.lak.detailing@gmail.com
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT

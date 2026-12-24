@@ -130,29 +130,161 @@ function isPromoRateLimited(ip: string): boolean {
   return checkRateLimit(promoIpRequests, ip, promoRateLimitMaxRequests);
 }
 
-function getSmtpConfig() {
-  const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
-  if (!pass) return null;
+function cleanEnv(value: string | undefined): string {
+  const trimmed = (value || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
-  const user = (process.env.SMTP_USER || OWNER_NOTIFY_EMAIL).trim();
+function resolveSmtpEnv():
+  | {
+      configured: true;
+      config: {
+        host: string;
+        port: number;
+        secure: boolean;
+        user: string;
+        pass: string;
+        from: string;
+      };
+    }
+  | { configured: false; reason: 'missing_smtp_pass' | 'missing_smtp_host' } {
+  const rawPass =
+    process.env.SMTP_PASS ||
+    process.env.SMTP_PASSWORD ||
+    process.env.GMAIL_APP_PASSWORD ||
+    process.env.EMAIL_PASS ||
+    '';
+  const pass = cleanEnv(rawPass).replace(/\s+/g, '');
+  if (!pass) {
+    return { configured: false, reason: 'missing_smtp_pass' };
+  }
+
+  const user =
+    cleanEnv(process.env.SMTP_USER || process.env.EMAIL_USER) || OWNER_NOTIFY_EMAIL;
   const isGmail = user.toLowerCase().endsWith('@gmail.com');
-  const host = (process.env.SMTP_HOST || (isGmail ? 'smtp.gmail.com' : '')).trim();
-  if (!host) return null;
+  const host = cleanEnv(process.env.SMTP_HOST) || (isGmail ? 'smtp.gmail.com' : '');
+  if (!host) {
+    return { configured: false, reason: 'missing_smtp_host' };
+  }
 
-  const port = Number(process.env.SMTP_PORT || 465);
-  const secure =
-    process.env.SMTP_SECURE !== undefined
-      ? process.env.SMTP_SECURE === 'true'
-      : port === 465;
-  const from = sanitizeHeader(process.env.SMTP_FROM || `${STUDIO_NAME} <${user}>`);
+  const rawPort = Number.parseInt(cleanEnv(process.env.SMTP_PORT), 10);
+  const port = Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 465;
 
-  return { host, port, secure, user, pass, from };
+  const rawSecure = cleanEnv(process.env.SMTP_SECURE).toLowerCase();
+  const secure = rawSecure
+    ? ['true', '1', 'yes'].includes(rawSecure)
+    : port === 465;
+
+  const from = sanitizeHeader(cleanEnv(process.env.SMTP_FROM) || `${STUDIO_NAME} <${user}>`);
+
+  return {
+    configured: true,
+    config: { host, port, secure, user, pass, from },
+  };
+}
+
+function resolveBrevoEnv():
+  | {
+      configured: true;
+      config: {
+        apiKey: string;
+        senderEmail: string;
+        senderName: string;
+      };
+    }
+  | { configured: false } {
+  const apiKey = cleanEnv(process.env.BREVO_API_KEY);
+  if (!apiKey) return { configured: false };
+
+  const senderEmail =
+    cleanEnv(process.env.BREVO_SENDER_EMAIL || process.env.SMTP_USER) || OWNER_NOTIFY_EMAIL;
+  const senderName = cleanEnv(process.env.BREVO_SENDER_NAME) || STUDIO_NAME;
+
+  return {
+    configured: true,
+    config: { apiKey, senderEmail, senderName },
+  };
+}
+
+function getSmtpConfig() {
+  const resolved = resolveSmtpEnv();
+  return resolved.configured ? resolved.config : null;
+}
+
+async function sendViaBrevo(
+  config: { apiKey: string; senderEmail: string; senderName: string },
+  email: OutgoingEmail
+): Promise<boolean> {
+  const payload: {
+    sender: { name: string; email: string };
+    to: Array<{ email: string }>;
+    replyTo?: { email: string };
+    subject: string;
+    htmlContent: string;
+    textContent: string;
+  } = {
+    sender: {
+      name: sanitizeHeader(config.senderName),
+      email: sanitizeHeader(config.senderEmail),
+    },
+    to: [{ email: sanitizeHeader(email.to) }],
+    subject: email.subject,
+    htmlContent: email.html,
+    textContent: email.text,
+  };
+
+  if (email.replyTo) {
+    payload.replyTo = { email: sanitizeHeader(email.replyTo) };
+  }
+
+  try {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'api-key': config.apiKey,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!response.ok) {
+      console.error('[reservations] Brevo API send failed:', { status: response.status });
+      return false;
+    }
+    return true;
+  } catch (err) {
+    const name = err instanceof Error ? err.name : 'ERROR';
+    console.error('[reservations] Brevo API request error:', { code: name });
+    return false;
+  }
 }
 
 async function dispatchEmailPair(
   ownerEmail: OutgoingEmail,
   customerEmail: OutgoingEmail
 ): Promise<{ configured: boolean; ownerMailSent: boolean; customerMailSent: boolean }> {
+  const brevo = resolveBrevoEnv();
+  if (brevo.configured) {
+    const [ownerMailSent, customerMailSent] = await Promise.all([
+      sendViaBrevo(brevo.config, ownerEmail),
+      sendViaBrevo(brevo.config, customerEmail),
+    ]);
+    return {
+      configured: true,
+      ownerMailSent,
+      customerMailSent,
+    };
+  }
+
   const smtp = getSmtpConfig();
   if (!smtp) {
     return {
@@ -194,10 +326,18 @@ async function dispatchEmailPair(
   ]);
 
   if (ownerResult.status === 'rejected') {
-    console.error('[reservations] Owner SMTP send failed:', (ownerResult.reason as { code?: string })?.code || 'ERROR');
+    const err = ownerResult.reason as { code?: string; responseCode?: number } | undefined;
+    console.error('[reservations] Owner SMTP send failed:', {
+      code: err?.code || 'ERROR',
+      responseCode: err?.responseCode ?? null,
+    });
   }
   if (customerResult.status === 'rejected') {
-    console.error('[reservations] Customer SMTP send failed:', (customerResult.reason as { code?: string })?.code || 'ERROR');
+    const err = customerResult.reason as { code?: string; responseCode?: number } | undefined;
+    console.error('[reservations] Customer SMTP send failed:', {
+      code: err?.code || 'ERROR',
+      responseCode: err?.responseCode ?? null,
+    });
   }
 
   return {
@@ -604,7 +744,18 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
+    const brevoStatus = resolveBrevoEnv();
+    const smtpStatus = resolveSmtpEnv();
     console.info(`Atelier Lak server running on http://0.0.0.0:${PORT}`);
+    if (brevoStatus.configured) {
+      console.info('[mail] provider=brevo_http configured=true');
+    } else if (smtpStatus.configured) {
+      console.info(
+        `[mail] provider=smtp configured=true host=${smtpStatus.config.host} port=${smtpStatus.config.port} secure=${smtpStatus.config.secure}`
+      );
+    } else {
+      console.info(`[mail] provider=none configured=false reason=${smtpStatus.reason}`);
+    }
   });
 
   const shutdown = (signal: string) => {
