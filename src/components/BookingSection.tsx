@@ -209,10 +209,20 @@ export function BookingSection({
         body: JSON.stringify(validation.sanitized),
       });
 
-      const data = await response.json().catch(() => null);
+      const contentType = response.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await response.json().catch(() => null)
+        : null;
 
-      if (!response.ok || !data?.success) {
-        if (data?.errors && typeof data.errors === 'object') {
+      if (!data) {
+        setSubmitError(
+          `Rezervačný server momentálne nie je na tejto adrese dostupný. Obnovte prosím stránku alebo nás kontaktujte telefonicky na ${STUDIO_PHONE_DISPLAY}.`
+        );
+        return;
+      }
+
+      if (!response.ok || !data.success) {
+        if (data.errors && typeof data.errors === 'object') {
           setErrors(data.errors as BookingFieldErrors);
           if ((data.errors as BookingFieldErrors).promoCode) {
             setAppliedPromoCode(null);
@@ -223,7 +233,7 @@ export function BookingSection({
           }
         }
         setSubmitError(
-          data?.message ||
+          data.message ||
             'Nepodarilo sa odoslať rezerváciu. Skontrolujte údaje a skúste to prosím znova.'
         );
         return;
@@ -232,7 +242,13 @@ export function BookingSection({
       setConfirmation({
         reservationId: data.reservationId,
         deliveryMode: data.deliveryMode === 'sent' ? 'sent' : 'not_configured',
-        summary: data.summary,
+        summary: {
+          ...data.summary,
+          originalPriceEur: data.summary?.originalPriceEur ?? getServicePrice(form.serviceId),
+          discountEur: data.summary?.discountEur ?? 0,
+          finalPriceEur: data.summary?.finalPriceEur ?? getServicePrice(form.serviceId),
+          appliedPromoCode: data.summary?.appliedPromoCode ?? null,
+        },
       });
     } catch {
       setSubmitError(
